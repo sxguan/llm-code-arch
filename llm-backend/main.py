@@ -1,3 +1,5 @@
+from anthropic import APIStatusError, APIConnectionError
+from service.graph_builder import directory_diagram
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
 from schema import AnalyzeRequest, AnalyzeResponse, FileRequest, FileResponse
@@ -145,11 +147,36 @@ async def analyze(request: AnalyzeRequest):
             print(f"Follow-up conversation, not retrieving project structure")
             project_structure = ""
         
-        # Use Claude for analysis - pass drill-down info
-        print(f"Calling Claude for analysis...")
-        response_text = analyze_with_claude(request.history, request.github_link, project_structure, request.drill_down_module)
-        print(f"Claude analysis complete, response length: {len(response_text)}")
-        
+        if repository_error or project_structure.startswith("[Warning"):
+            raise HTTPException(422, "Cannot read this repository. Check the URL and access permissions.")
+
+        notice = None
+        if not request.directory_view:
+            try:
+                response_text = analyze_with_claude(
+                    request.history, request.github_link, project_structure, request.drill_down_module
+                )
+            except APIStatusError as exc:
+                notice = {
+                    401: "Claude rejected the API key. Update ANTHROPIC_API_KEY in llm-backend/.env and restart the backend to enable AI analysis and chat.",
+                    404: "The configured Claude model is unavailable. Check your backend model settings.",
+                    429: "Claude is rate limited. Try again later.",
+                }.get(exc.status_code, f"Claude returned HTTP {exc.status_code}. Check your API settings.")
+            except APIConnectionError:
+                notice = "Cannot connect to Claude. Check the backend connection."
+
+        if notice or request.directory_view:
+            if not project_structure or (request.drill_down_module and not request.directory_view):
+                raise HTTPException(503, notice or "Repository structure unavailable.")
+            path = request.current_path or []
+            repo = request.github_link.rstrip("/").split("/")[-1]
+            svg, summary = directory_diagram(project_structure, repo, path, request.vertical_layout)
+            return AnalyzeResponse(
+                text=summary, svg=svg, ai_notice=notice or "Directory view only",
+                level="module" if path else "overview", current_module=request.drill_down_module,
+                navigation_path=path,
+            )
+
         # Determine current level and module
         current_level = "module" if request.drill_down_module else "overview"
         current_module = request.drill_down_module
@@ -160,22 +187,18 @@ async def analyze(request: AnalyzeRequest):
         if is_initial_request or request.drill_down_module:
             try:
                 print(f"Starting architecture diagram generation...")
-                # Try to generate a minimal architecture diagram even if repo is inaccessible
-                if repository_error:
-                    # Create a simple error architecture diagram
-                    print(f"Generating error architecture diagram with error info: {repository_error}")
-                    svg_content = create_error_svg(request.github_link, repository_error)
-                    print(f"Error architecture diagram generation complete, length: {len(svg_content)}")
+                # Generate different diagrams based on request type
+                if request.drill_down_module:
+                    print(f"Generating module-specific diagram for: {request.drill_down_module}")
+                    svg_content = generate_module_architecture_svg(request.github_link, project_structure, request.drill_down_module)
                 else:
-                    # Generate different diagrams based on request type
-                    if request.drill_down_module:
-                        print(f"Generating module-specific diagram for: {request.drill_down_module}")
-                        svg_content = generate_module_architecture_svg(request.github_link, project_structure, request.drill_down_module)
-                    else:
-                        print(f"Generating overview architecture diagram...")
-                        svg_content = generate_architecture_svg(request.github_link, project_structure, make_clickable=True)
-                    print(f"Architecture diagram generation complete, length: {len(svg_content)}")
-                
+                    print(f"Generating overview architecture diagram...")
+                    svg_content = generate_architecture_svg(
+                        request.github_link, project_structure, make_clickable=True,
+                        vertical_layout=request.vertical_layout,
+                    )
+                print(f"Architecture diagram generation complete, length: {len(svg_content)}")
+
                 if svg_content:
                     print(f"SVG preview: {svg_content[:100]}...")
                 else:
@@ -200,9 +223,11 @@ async def analyze(request: AnalyzeRequest):
         print(f"======== Request Processing Complete ========\n")
         return response
         
+    except HTTPException:
+        raise
     except Exception as e:
-        print(f"Unexpected error in request processing: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"Analysis failed: {type(e).__name__}")
+        raise HTTPException(500, "Analysis failed. Check the backend logs and try again.")
 
 @app.post("/file", response_model=FileResponse)
 async def get_file(request: FileRequest):

@@ -1,516 +1,320 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useTransition } from 'react';
-import { v4 as uuidv4 } from 'uuid';
+import { useEffect, useRef, useState } from 'react';
+import { v4 as uuid } from 'uuid';
+import Image from 'next/image';
+import {
+  History,
+  Moon,
+  Sun,
+  Plus,
+  ChevronRight,
+  Network,
+  X,
+  Github,
+  MessageSquareText,
+  CircleAlert,
+  CircleHelp,
+  Box,
+} from 'lucide-react';
 import SvgDisplay from './components/SvgDisplay';
-import { isValidSvg } from './utils';
+import Landing from './components/Landing';
+import Chat from './components/Chat';
+import { readDiagram } from './utils';
+
+function repoName(link) {
+  return link.replace(/^https?:\/\/github.com\//, '').replace(/\.git$/, '');
+}
 
 export default function HomePage() {
-  const [githubLink, setGithubLink] = useState('');
-  const [chatSessions, setChatSessions] = useState([]);
-  const [currentSessionId, setCurrentSessionId] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const messagesEndRef = useRef(null);
-  const processingStateRef = useRef({
-    isSending: false,
-    requestNumber: 0
-  });
-  const [isPending, startTransition] = useTransition();
-  const [apiError, setApiError] = useState(null);
-  
-  // Architecture diagram state
-  const [architectureSvg, setArchitectureSvg] = useState(null);
-  const [hasInitialRepo, setHasInitialRepo] = useState(false);
-  
-  // Navigation state for hierarchical architecture
-  const [currentLevel, setCurrentLevel] = useState('overview'); // 'overview' or 'module'
-  const [currentModule, setCurrentModule] = useState(null);
-  const [navigationPath, setNavigationPath] = useState([]);
-  const [repoLink, setRepoLink] = useState('');
-  
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
+  const [dark, setDark] = useState(false);
+  const [link, setLink] = useState('');
+  const [sessions, setSessions] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const session = sessions.find((s) => s.id === activeId);
+  const [pending, setPending] = useState(null);
+  const [errorInChat, setErrorInChat] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [chat, setChat] = useState(true);
+  const [popup, setPopup] = useState('');
+  const dialog = useRef(null);
+  const crumbs = useRef(null);
+  const request = useRef(null);
+  const view = session?.views.at(-1);
   useEffect(() => {
-    scrollToBottom();
-  }, [chatSessions, currentSessionId]);
-
+    setDark(localStorage.getItem('theme') === 'dark');
+    return () => request.current?.abort();
+  }, []);
   useEffect(() => {
-    setApiError(null);
-  }, [currentSessionId]);
-
-  const startNewSession = () => {
-    const newId = uuidv4();
-    setCurrentSessionId(newId);
-    setChatSessions((prev) => [...prev, { id: newId, title: 'New Session', messages: [] }]);
-    
-    // Clear architecture data when starting a new session
-    setHasInitialRepo(false);
-    setArchitectureSvg(null);
-    setCurrentLevel('overview');
-    setCurrentModule(null);
-    setNavigationPath([]);
-    setRepoLink('');
-  };
-
-  // Function to handle drilling down into a module
-  const handleDrillDown = useCallback(async (moduleName) => {
-    console.log(`Drilling down into module: ${moduleName}`);
-    
-    if (!repoLink || processingStateRef.current.isSending) {
+    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
+  }, [view]);
+  function open(name) {
+    setPopup(name);
+    dialog.current.showModal();
+  }
+  function cancel() {
+    request.current?.abort();
+    request.current = null;
+    setBusy('');
+    setPending(null);
+  }
+  function switchTo(next) {
+    cancel();
+    setError('');
+    setLink('');
+    setActiveId(next?.id);
+    setChat(!window.matchMedia('(max-width: 800px)').matches);
+    dialog.current.close();
+  }
+  function updateSession(change) {
+    setSessions((prev) => prev.map((s) => (s.id === activeId ? { ...s, ...change } : s)));
+  }
+  async function analyze(moduleName) {
+    if (request.current) return;
+    const initial = !session;
+    const repo = session?.repo || link.trim().replace(/\/+$/, '');
+    const content = initial ? repo : session.draft.trim();
+    if (initial && !/^https?:\/\/github\.com\/[\w.-]+\/[\w.-]+$/i.test(repo)) {
+      setError('Enter a repository URL like https://github.com/owner/repo.');
       return;
     }
-    
-    const requestNumber = processingStateRef.current.requestNumber + 1;
-    processingStateRef.current.requestNumber = requestNumber;
-    processingStateRef.current.isSending = true;
-    
-    setLoading(true);
-    setApiError(null);
-    
-    // Update navigation state
-    const newPath = [...navigationPath, moduleName];
-    setNavigationPath(newPath);
-    setCurrentLevel('module');
-    setCurrentModule(moduleName);
-    
+    if (!content && !moduleName) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(initial ? 'initial' : moduleName ? 'module' : 'chat');
+    setError('');
+    const history = moduleName ? [] : [...(session?.messages || []), { role: 'user', content }];
+    if (!initial && !moduleName) setPending(history.at(-1));
     try {
-      const payload = {
-        github_link: repoLink,
-        history: [],
-        force_initial: false,
-        drill_down_module: moduleName,
-        current_path: newPath
-      };
-      
-      const res = await fetch('http://localhost:8000/analyze', {
+      const response = await fetch('http://localhost:8000/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        signal: controller.signal,
+        body: JSON.stringify({
+          github_link: moduleName ? repo : content,
+          history,
+          force_initial: initial,
+          directory_view: Boolean(session?.notice),
+          vertical_layout: window.matchMedia('(max-width: 600px)').matches,
+          drill_down_module: moduleName,
+          current_path: moduleName
+            ? [...session.views.slice(1).map((v) => v.name), moduleName]
+            : undefined,
+        }),
       });
-      
-      if (!res.ok) {
-        throw new Error(`HTTP error! status: ${res.status}`);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === 'string'
+            ? data.detail
+            : `Analysis failed (${response.status}). Please try again.`,
+        );
       }
-      
-      const data = await res.json();
-      
-      // Update architecture diagram with module-specific content
-      if (data.svg && data.svg.trim() !== '') {
-        if (isValidSvg(data.svg)) {
-          setArchitectureSvg(data.svg);
-        } else {
-          setApiError('Invalid module diagram data.');
-        }
-      }
-      
-      // Add message to chat if we have a session
-      if (currentSessionId) {
-        const drillDownMsg = {
-          role: 'assistant',
-          content: data.text || `Showing detailed view of ${moduleName} module.`,
-          svg: data.svg || '',
-        };
-        
-        startTransition(() => {
-          setChatSessions(prev => {
-            const updated = [...prev];
-            const index = updated.findIndex(s => s.id === currentSessionId);
-            if (index !== -1) {
-              updated[index] = {
-                ...updated[index],
-                messages: [...updated[index].messages, drillDownMsg]
-              };
-            }
-            return updated;
-          });
+      if (controller.signal.aborted) return;
+      const views = [...(session?.views || [])];
+      if (initial || moduleName || data.svg?.trim()) {
+        const svg = readDiagram(data.svg, Boolean(data.ai_notice));
+        if (!initial && !moduleName) views.pop();
+        views.push({
+          name: moduleName || view?.name || (data.ai_notice ? 'Folders' : 'Overview'),
+          svg,
         });
       }
-      
-    } catch (err) {
-      setApiError(`Failed to drill down into ${moduleName}: ${err.message}`);
-      // Revert navigation state on error
-      setNavigationPath(navigationPath);
-      setCurrentLevel('overview');
-      setCurrentModule(null);
+      const messages = [
+        ...(moduleName ? session.messages : history),
+        { role: 'assistant', content: data.text || `Showing ${views.at(-1).name}.` },
+      ];
+      if (initial) {
+        const next = { notice: data.ai_notice, id: uuid(), repo, views, messages, draft: '' };
+        setSessions((prev) => [next, ...prev]);
+        switchTo(next);
+      } else {
+        updateSession({ views, messages, ...(!moduleName ? { draft: '' } : {}) });
+      }
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setErrorInChat(!moduleName);
+      setError(
+        e instanceof TypeError
+          ? 'Cannot reach the analysis service. Check that the backend is running on port 8000.'
+          : e.message,
+      );
     } finally {
-      if (processingStateRef.current.requestNumber === requestNumber) {
-        processingStateRef.current.isSending = false;
-        setLoading(false);
-      }
+      if (request.current === controller) cancel();
     }
-  }, [repoLink, navigationPath, currentSessionId, startTransition]);
-
-  // Function to go back to overview
-  const handleBackToOverview = useCallback(async () => {
-    console.log('Going back to overview');
-    
-    if (!repoLink || processingStateRef.current.isSending) {
-      return;
-    }
-    
-    const requestNumber = processingStateRef.current.requestNumber + 1;
-    processingStateRef.current.requestNumber = requestNumber;
-    processingStateRef.current.isSending = true;
-    
-    setLoading(true);
-    setApiError(null);
-    
-    // Reset navigation state
-    setNavigationPath([]);
-    setCurrentLevel('overview');
-    setCurrentModule(null);
-    
-    try {
-      const payload = {
-        github_link: repoLink,
-        history: [],
-        force_initial: true, // Force regeneration of overview
-        current_path: []
-      };
-      
-      const res = await fetch('http://localhost:8000/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      
-      if (!res.ok) {
-        throw new Error(`HTTP error! status: ${res.status}`);
-      }
-      
-      const data = await res.json();
-      
-      // Update architecture diagram with overview content
-      if (data.svg && data.svg.trim() !== '') {
-        if (isValidSvg(data.svg)) {
-          setArchitectureSvg(data.svg);
-        }
-      }
-      
-    } catch (err) {
-      setApiError(`Failed to return to overview: ${err.message}`);
-    } finally {
-      if (processingStateRef.current.requestNumber === requestNumber) {
-        processingStateRef.current.isSending = false;
-        setLoading(false);
-      }
-    }
-  }, [repoLink, startTransition]);
-
-  const handleSend = useCallback(async () => {
-    setApiError(null);
-    
-    if (!githubLink.trim() || processingStateRef.current.isSending) {
-      return;
-    }
-    
-    const linkToSend = githubLink;
-    const requestNumber = processingStateRef.current.requestNumber + 1;
-    processingStateRef.current.requestNumber = requestNumber;
-    processingStateRef.current.isSending = true;
-    
-    setLoading(true);
-    setGithubLink('');
-    
-    let sessionId = currentSessionId;
-    // If no session or repository not initialized yet
-    const isInitialRequest = !hasInitialRepo;
-    
-    // Store repo link for navigation
-    if (isInitialRequest) {
-      setRepoLink(linkToSend);
-    }
-    
-    if (!sessionId) {
-      sessionId = uuidv4();
-      startTransition(() => {
-        setCurrentSessionId(sessionId);
-        setChatSessions(prev => [...prev, { 
-          id: sessionId, 
-          title: linkToSend, 
-          messages: [] 
-        }]);
-      });
-    }
-    
-    const newMessage = { role: 'user', content: linkToSend };
-    startTransition(() => {
-      setChatSessions(prev => {
-        const updated = [...prev];
-        const index = updated.findIndex(s => s.id === sessionId);
-        if (index !== -1) {
-          updated[index] = {
-            ...updated[index],
-            messages: [...updated[index].messages, newMessage]
-          };
-        }
-        return updated;
-      });
-    });
-    
-    try {
-      if (processingStateRef.current.requestNumber !== requestNumber) {
-        return;
-      }
-      
-      const currentSession = chatSessions.find(s => s.id === sessionId);
-      const history = currentSession ? [...currentSession.messages, newMessage] : [newMessage];
-      
-      // Add flag to force initial request
-      const payload = { 
-        github_link: linkToSend, 
-        history,
-        // Force as initial request when hasInitialRepo is false
-        force_initial: isInitialRequest
-      };
-      
-      const res = await fetch('http://localhost:8000/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      
-      if (processingStateRef.current.requestNumber !== requestNumber) {
-        return;
-      }
-      
-      if (!res.ok) {
-        throw new Error(`HTTP error! status: ${res.status}`);
-      }
-      
-      const data = await res.json();
-      
-      // Update architecture diagram state with clearer conditions
-      if (data.svg && data.svg.trim() !== '') {
-        // Validate SVG before updating state
-        if (isValidSvg(data.svg)) {
-          setArchitectureSvg(data.svg);
-          setHasInitialRepo(true);
-        } else {
-          setApiError('Invalid architecture diagram data. Please refresh the page or try a different repository link.');
-        }
-      } else if (isInitialRequest) {
-        // If initial request but no SVG received, show error
-        setApiError('Failed to generate architecture diagram. Please try another repository link.');
-      }
-      
-      const assistantMsg = {
-        role: 'assistant',
-        content: data.text || 'No response received.',
-        svg: data.svg || '',
-      };
-      
-      startTransition(() => {
-        setChatSessions(prev => {
-          const updated = [...prev];
-          const index = updated.findIndex(s => s.id === sessionId);
-          if (index !== -1) {
-            updated[index] = {
-              ...updated[index],
-              messages: [...updated[index].messages, assistantMsg]
-            };
-          }
-          return updated;
-        });
-      });
-      
-    } catch (err) {
-      setApiError(`Request failed: ${err.message}. Please check the backend is running.`);
-    } finally {
-      if (processingStateRef.current.requestNumber === requestNumber) {
-        processingStateRef.current.isSending = false;
-        setLoading(false);
-      }
-    }
-  }, [githubLink, chatSessions, currentSessionId, hasInitialRepo, startTransition]);
-
-  // Make drillDown function globally available
-  useEffect(() => {
-    window.drillDown = handleDrillDown;
-    return () => {
-      delete window.drillDown;
-    };
-  }, [handleDrillDown]);
-
-  const currentMessages =
-    chatSessions.find((s) => s.id === currentSessionId)?.messages || [];
-
+  }
+  const alert = error && (
+    <div className="error" role="alert">
+      <CircleAlert size={18} />
+      {error}
+      <button className="icon push" aria-label="Dismiss" onClick={() => setError('')}>
+        <X />
+      </button>
+    </div>
+  );
   return (
-    <div className="flex h-screen">
-      {/* Sidebar */}
-      <aside className="w-64 bg-gray-800 text-white p-4 space-y-2 overflow-y-auto">
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="text-lg font-semibold">Sessions</h2>
-          <button
-            onClick={startNewSession}
-            className="px-2 py-1 text-sm bg-blue-500 rounded hover:bg-blue-600"
-          >
-            + New
+    <div className={`app ${dark ? 'dark' : ''}`}>
+      <header>
+        <button className="brand" onClick={() => switchTo(null)}>
+          <Image src="/mark.svg" alt="" width={32} height={32} />
+          ArchLens
+        </button>
+        {session && (
+          <span className="repo">
+            <Github size={17} />
+            {repoName(session.repo)}
+          </span>
+        )}
+        <nav>
+          <button onClick={() => open('Sessions')} aria-label="Sessions">
+            <History size={18} />
+            <span>Sessions</span>
           </button>
-        </div>
-        {chatSessions.map((s) => (
+          {session && (
+            <button className="icon" onClick={() => open('How it works')} aria-label="Help">
+              <CircleHelp />
+            </button>
+          )}
+          <i />
           <button
-            key={s.id}
-            onClick={() => setCurrentSessionId(s.id)}
-            className={`block w-full text-left p-2 rounded hover:bg-gray-700 ${
-              s.id === currentSessionId ? 'bg-gray-700' : ''
-            }`}
+            className="icon"
+            aria-label={dark ? 'Light mode' : 'Dark mode'}
+            onClick={() => {
+              setDark(!dark);
+              localStorage.setItem('theme', dark ? 'light' : 'dark');
+            }}
           >
-            {s.title.length > 30 ? s.title.slice(0, 30) + '...' : s.title}
+            {dark ? <Sun /> : <Moon />}
           </button>
-        ))}
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex flex-col flex-1 bg-gray-100">
-        <header className="p-4 bg-white shadow flex justify-between items-center">
-          <span className="text-xl font-bold">🧠 GitHub Architecture Assistant</span>
-        </header>
-
-        {apiError && (
-          <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded m-2">
-            <p>{apiError}</p>
-            <button 
-              className="underline ml-2"
-              onClick={() => setApiError(null)}
-            >
-              Dismiss
+          {session && (
+            <button className="primary" aria-label="New session" onClick={() => switchTo(null)}>
+              <Plus size={17} />
+              <span>New session</span>
+            </button>
+          )}
+        </nav>
+      </header>
+      {!session ? (
+        <Landing
+          value={link}
+          setValue={(v) => {
+            setLink(v);
+            setError('');
+          }}
+          busy={!!busy}
+          analyze={analyze}
+          error={alert}
+          cancel={cancel}
+          help={() => open('How it works')}
+        />
+      ) : (
+        <main className="workspace">
+          <section className="diagram">
+            <div className="bar">
+              <Network size={18} />
+              <div className="crumbs" ref={crumbs}>
+                {session.views.map(({ name }, i) => (
+                  <button
+                    key={i}
+                    disabled={!!busy || i === session.views.length - 1}
+                    onClick={() => updateSession({ views: session.views.slice(0, i + 1) })}
+                  >
+                    {i > 0 && <ChevronRight size={15} />}
+                    {name}
+                  </button>
+                ))}
+              </div>
+              {!chat && (
+                <button className="push show-chat" onClick={() => setChat(true)}>
+                  <MessageSquareText size={17} />
+                  Chat
+                </button>
+              )}
+            </div>
+            <SvgDisplay
+              key={session.id + '-' + session.views.length}
+              svg={view.svg}
+              explore={analyze}
+              busy={busy}
+              cancel={cancel}
+            />
+            {(!chat || !errorInChat) && alert}
+          </section>
+          {chat && (
+            <Chat
+              notice={session.notice}
+              messages={pending ? [...session.messages, pending] : session.messages}
+              draft={pending ? '' : session.draft}
+              edit={(draft) => updateSession({ draft })}
+              send={() => analyze()}
+              busy={busy}
+              close={() => setChat(false)}
+              cancel={cancel}
+              error={errorInChat && alert}
+            />
+          )}
+        </main>
+      )}
+      <dialog
+        ref={dialog}
+        onClick={(e) => {
+          if (e.target === dialog.current) dialog.current.close();
+        }}
+        aria-label={popup}
+      >
+        <div>
+          <div className="bar">
+            {popup}
+            <button aria-label="Close" className="icon push" onClick={() => dialog.current.close()}>
+              <X />
             </button>
           </div>
-        )}
-
-        {/* Architecture diagram area - always visible */}
-        <div className="p-4 bg-white border-b border-gray-200">
-          {hasInitialRepo && architectureSvg ? (
-            <div className="architecture-diagram-container">
-              {/* Navigation breadcrumb and controls */}
-              <div className="flex justify-between items-center mb-2">
-                <div className="flex items-center space-x-2">
-                  <h2 className="text-lg font-semibold">
-                    {currentLevel === 'overview' ? 'Project Architecture Diagram' : `Module: ${currentModule}`}
-                  </h2>
-                  {currentLevel === 'module' && (
-                    <button
-                      onClick={handleBackToOverview}
-                      disabled={loading}
-                      className="px-3 py-1 bg-blue-500 text-white text-sm rounded hover:bg-blue-600 disabled:opacity-50"
-                    >
-                      ← Back to Overview
-                    </button>
-                  )}
-                </div>
-                <div className="text-sm text-gray-600">
-                  {currentLevel === 'overview' ? 'Click modules to explore' : 'Detailed module view'}
-                </div>
-              </div>
-              
-              {/* Breadcrumb navigation */}
-              {navigationPath.length > 0 && (
-                <div className="mb-2 text-sm text-gray-600">
-                  <span>Path: </span>
-                  <span className="font-mono">
-                    Project → {navigationPath.join(' → ')}
-                  </span>
-                </div>
+          {popup === 'Sessions' ? (
+            <div className="sessions">
+              <button onClick={() => switchTo(null)}>
+                <Plus />
+                New session
+              </button>
+              {!sessions.length && (
+                <p>
+                  Your repositories will appear here after analysis. Sessions last until you reload
+                  this tab.
+                </p>
               )}
-              
-              <div className="bg-gray-50 border border-gray-200 rounded p-3" style={{ minHeight: "300px" }}>
-                <SvgDisplay 
-                  svgContent={architectureSvg} 
-                  className="w-full"
-                  isArchitectureDiagram={true}
-                  style={{ minHeight: "280px" }}
-                />
-              </div>
-              <div className="flex justify-between mt-2">
-                <span className="text-xs text-gray-500">
-                  {architectureSvg ? `SVG size: ${architectureSvg.length} characters` : 'No architecture diagram'}
-                </span>
-                <span className="text-xs text-gray-500 italic">
-                  {currentLevel === 'overview' 
-                    ? 'Click on components to drill down into modules'
-                    : 'Showing internal structure of the selected module'
-                  }
-                </span>
-              </div>
+              {sessions.map((s) => (
+                <button key={s.id} aria-current={s.id === session?.id} onClick={() => switchTo(s)}>
+                  <Github />
+                  {repoName(s.repo)}
+                  <ChevronRight className="push" />
+                </button>
+              ))}
             </div>
           ) : (
-            <div className="flex flex-col items-center justify-center py-10 text-center">
-              <h2 className="text-xl font-semibold mb-3">Welcome to GitHub Architecture Assistant</h2>
-              <p className="text-gray-600 mb-4">
-                Enter a GitHub repository link below to generate a project architecture diagram
+            <div className="instructions">
+              <p>
+                <Github />
+                Paste a GitHub repository URL and select Analyze to generate a map of its
+                architecture.
               </p>
-              <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="text-gray-400 mb-4">
-                <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-              </svg>
-              <div className="flex items-center">
-                <div className="arrow-down animate-bounce text-gray-400 text-4xl">↓</div>
-              </div>
+              <p>
+                <Box />
+                Hover over a component to see its connections. Select it to explore its internals
+                and use the path above the map to go back.
+              </p>
+              <p>
+                <Network />
+                Drag to pan. Pinch, use the zoom buttons or press Ctrl / ⌘ while scrolling to zoom.
+                Select the percentage to reset.
+              </p>
+              <p>
+                <MessageSquareText />
+                Open Chat to ask about the code. Sessions stay available until you reload this tab.
+              </p>
             </div>
           )}
         </div>
-
-        {/* Chat area */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {currentMessages.length === 0 && !hasInitialRepo && (
-              <div className="text-center text-gray-500 mt-4">
-                Enter a GitHub repository link to start a conversation
-              </div>
-            )}
-            {currentMessages.map((msg, idx) => (
-              <div
-                key={idx}
-                className={`max-w-xl p-3 rounded-lg whitespace-pre-line text-black ${
-                  msg.role === 'user'
-                    ? 'bg-blue-100 self-end ml-auto'
-                    : 'bg-green-100 self-start mr-auto'
-                }`}
-              >
-                <p>
-                  <strong>{msg.role === 'user' ? 'You:' : 'Assistant:'}</strong>{' '}
-                  {msg.content}
-                </p>
-                {/* Don't display SVG for subsequent messages */}
-                {idx === 1 && msg.svg && msg.svg.trim() !== '' && !hasInitialRepo && (
-                  <SvgDisplay 
-                    svgContent={msg.svg} 
-                    className="mt-4 border rounded bg-white p-2"
-                  />
-                )}
-              </div>
-            ))}
-            <div ref={messagesEndRef} />
-          </div>
-
-          <div className="p-4 bg-white border-t flex gap-2">
-            <input
-              type="text"
-              className="flex-1 border p-2 rounded shadow-sm"
-              placeholder={hasInitialRepo ? "Enter your question..." : "Enter GitHub repository link..."}
-              value={githubLink}
-              onChange={(e) => setGithubLink(e.target.value)}
-              disabled={loading}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
-              }}
-            />
-            <button
-              type="button"
-              onClick={handleSend}
-              disabled={loading || processingStateRef.current.isSending || isPending}
-              className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
-            >
-              {loading || isPending ? 'Analyzing...' : 'Send'}
-            </button>
-          </div>
-        </div>
-      </div>
+      </dialog>
     </div>
   );
-} 
+}

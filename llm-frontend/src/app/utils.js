@@ -1,75 +1,60 @@
-/**
- * 处理SVG相关的工具函数
- */
-
-/**
- * 创建SVG URL对象
- * @param {string} svgContent - SVG内容字符串
- * @returns {string} - 创建的blob URL
- */
-export function createSvgUrl(svgContent) {
-  if (!svgContent) return null;
-  const blob = new Blob([svgContent], { type: 'image/svg+xml' });
-  return URL.createObjectURL(blob);
-}
-
-/**
- * 清理SVG URL对象
- * @param {string} url - 要清理的URL对象
- */
-export function cleanupSvgUrl(url) {
-  if (url) {
-    URL.revokeObjectURL(url);
+// Copy only the geometry used by Graphviz. Links (including legacy JS URLs),
+// style, scripts, foreign elements and event attributes never enter the page.
+const tags = new Set('svg g a rect path ellipse circle polygon polyline line text'.split(' '));
+const attrs = new Set(
+  'viewBox transform x y cx cy rx ry r width height d points x1 x2 y1 y2 text-anchor font-size'.split(
+    ' ',
+  ),
+);
+function copyShape(source, directory) {
+  const tag = source.localName;
+  if (!tags.has(tag)) return null;
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag === 'a' ? 'g' : tag);
+  for (const { name, value } of source.attributes) {
+    if (attrs.has(name)) element.setAttribute(name, value);
   }
-}
-
-/**
- * 验证字符串是否是有效的SVG
- * @param {string} content - 要验证的SVG内容
- * @returns {boolean} - 是否有效
- */
-export function isValidSvg(content) {
-  if (!content) return false;
-
-  // 验证SVG基本格式
-  const hasSvgTags = content.includes('<svg') && content.includes('</svg>');
-  const hasDoctype = content.includes('<!DOCTYPE svg') || content.includes('<?xml');
-
-  // 检查是否包含关键属性
-  const hasXmlns = content.includes('xmlns="http://www.w3.org/2000/svg"');
-
-  return (hasSvgTags || hasDoctype) && hasXmlns;
-}
-
-/**
- * 转义HTML内容
- * @param {string} unsafe - 不安全的HTML内容
- * @returns {string} - 转义后的内容
- */
-export function escapeHtml(unsafe) {
-  return unsafe
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
-/**
- * 从GitHub URL中提取仓库名
- * @param {string} url - GitHub URL
- * @returns {string} - 仓库名称
- */
-export function extractRepoName(url) {
-  if (!url) return '';
-  try {
-    // 移除 .git 后缀
-    const urlWithoutGit = url.replace(/\.git$/, '');
-    // 分割URL并获取最后一部分
-    const parts = urlWithoutGit.split('/');
-    return parts[parts.length - 1] || '';
-  } catch (e) {
-    console.error('Error extracting repo name:', e);
-    return '';
+  if (tag === 'text') element.textContent = source.textContent;
+  if (tag === 'g') {
+    const kind = source.getAttribute('class');
+    const title = source.querySelector(':scope > title')?.textContent;
+    if (['node', 'edge', 'graph'].includes(kind)) element.classList.add(kind);
+    if (kind === 'node' && title) {
+      const label = source.querySelector('text')?.textContent || title;
+      if (directory && !title.startsWith('folder_')) {
+        element.classList.add('static');
+      } else {
+        element.dataset.name = directory || title.startsWith('file_') ? label : title;
+        element.dataset.id = title;
+        element.setAttribute('tabindex', '0');
+        element.setAttribute('role', 'button');
+        element.setAttribute('aria-label', 'Explore ' + element.dataset.name);
+      }
+    }
+    if (kind === 'edge' && title) element.dataset.edge = title;
   }
-} 
+  for (const child of source.children) {
+    const shape = copyShape(child, directory);
+    if (shape) element.append(shape);
+  }
+  return element;
+}
+
+export function readDiagram(content, directory = false) {
+  const source = new DOMParser().parseFromString(content || '', 'image/svg+xml').documentElement;
+  if (source.localName !== 'svg' || !source.querySelector('text'))
+    throw new Error('Could not read the diagram. Please try again.');
+  if (source.textContent.includes('Error generating architecture:'))
+    throw new Error(
+      'Could not generate this diagram. Check the repository URL and access permissions.',
+    );
+  const svg = copyShape(source, directory);
+  if (!svg.hasAttribute('viewBox'))
+    svg.setAttribute(
+      'viewBox',
+      `0 0 ${parseFloat(svg.getAttribute('width')) || 800} ${parseFloat(svg.getAttribute('height')) || 400}`,
+    );
+  svg.removeAttribute('width');
+  svg.removeAttribute('height');
+  svg.setAttribute('aria-label', 'Architecture diagram');
+  return svg;
+}

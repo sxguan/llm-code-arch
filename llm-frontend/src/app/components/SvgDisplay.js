@@ -1,302 +1,199 @@
-'use client';
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { Plus, Minus, Scan, MousePointer2, LoaderCircle, ArrowUpRight } from 'lucide-react';
 
-import { useState, useEffect, useRef, memo, useCallback } from 'react';
-import { createSvgUrl, isValidSvg, cleanupSvgUrl } from '../utils';
+const maxZoom = 8;
+const origin = { x: 0, y: 0, k: 1 };
 
-/**
- * Component for safely displaying SVG content
- * 
- * @param {Object} props - Component props
- * @param {string} props.svgContent - SVG content as a string
- * @param {string} props.className - Additional CSS classes
- * @param {Object} props.style - Additional inline styles
- * @param {boolean} props.isArchitectureDiagram - Whether this is the main architecture diagram
- */
-function SvgDisplay({ svgContent, className, style, isArchitectureDiagram = false }) {
-  const [svgUrl, setSvgUrl] = useState(null);
-  const [error, setError] = useState(null);
-  const [renderMethod, setRenderMethod] = useState('object'); // 'object', 'img', or 'inline'
-  const [zoomLevel, setZoomLevel] = useState(1.0); // Zoom scale factor
-  const containerRef = useRef(null);
-  const objectRef = useRef(null);
-
-  // Zoom functions
-  const handleZoomIn = () => {
-    const newZoom = Math.min(zoomLevel * 1.2, 3.0); // Max zoom 3x
-    setZoomLevel(newZoom);
-  };
-
-  const handleZoomOut = () => {
-    const newZoom = Math.max(zoomLevel / 1.2, 0.3); // Min zoom 0.3x
-    setZoomLevel(newZoom);
-  };
-
-  const handleResetZoom = () => {
-    setZoomLevel(1.0);
-  };
-
-  // Handle mouse wheel zoom
-  const handleWheel = useCallback((e) => {
-    if (isArchitectureDiagram && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      const delta = e.deltaY > 0 ? 0.9 : 1.1;
-      const newZoom = Math.max(0.3, Math.min(3.0, zoomLevel * delta));
-      setZoomLevel(newZoom);
-    }
-  }, [zoomLevel, isArchitectureDiagram]);
-  
-  // 添加调试日志
+export default function SvgDisplay({ svg, explore, busy, cancel }) {
+  const canvas = useRef(null);
+  const drawing = useRef(null);
+  const drag = useRef(null);
+  const pinch = useRef(0);
+  const moved = useRef(false);
+  const [camera, move] = useState(origin);
+  const [tip, setTip] = useState(null);
+  const [selected, select] = useState(null);
+  const [panning, pan] = useState(false);
   useEffect(() => {
-    console.log('SvgDisplay received svgContent:', {
-      hasContent: !!svgContent,
-      length: svgContent ? svgContent.length : 0,
-      isValid: isValidSvg(svgContent),
-      isArchitectureDiagram,
-      preview: svgContent ? svgContent.substring(0, 100) + '...' : 'none'
+    const root = svg.cloneNode(true);
+    drawing.current.replaceChildren(root);
+    // Fit the actual nodes and edges, excluding Graphviz's redundant page title.
+    const graph = root.querySelector('.graph');
+    if (graph) {
+      const box = root.getBBox();
+      if (box.width && box.height)
+        root.setAttribute(
+          'viewBox',
+          [box.x - 16, box.y - 16, box.width + 32, box.height + 32].join(' '),
+        );
+    }
+    move(origin);
+  }, [svg]);
+  const zoom = useCallback((factor, x = 0, y = 0) => {
+    setTip(null);
+    move((prev) => {
+      const k = Math.max(0.3, Math.min(maxZoom, prev.k * factor));
+      return { k, x: x + ((prev.x - x) * k) / prev.k, y: y + ((prev.y - y) * k) / prev.k };
     });
-    
-    // 如果前面的SVG渲染失败，尝试切换渲染方法
-    if (error && svgContent) {
-      const nextMethod = renderMethod === 'object' ? 'img' : 
-                         renderMethod === 'img' ? 'inline' : 'object';
-      console.log(`Switching render method from ${renderMethod} to ${nextMethod} due to error`);
-      setRenderMethod(nextMethod);
-    }
-  }, [svgContent, error, renderMethod, isArchitectureDiagram]);
-
-  // 处理SVG URL创建
+  }, []);
   useEffect(() => {
-    // 清理之前的URL
-    if (svgUrl) {
-      cleanupSvgUrl(svgUrl);
+    const el = canvas.current;
+    function wheel(e) {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      zoom(
+        Math.exp(-e.deltaY * 0.005),
+        e.clientX - rect.left - rect.width / 2,
+        e.clientY - rect.top - rect.height / 2,
+      );
     }
-
-    if (!svgContent) {
-      setError('No SVG content provided');
-      setSvgUrl(null);
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, [zoom]);
+  const active = busy === 'module' ? selected?.id : tip?.id;
+  useEffect(() => {
+    for (const edge of drawing.current.querySelectorAll('[data-edge]')) {
+      edge.classList.toggle('lit', !!active && edge.dataset.edge.split('->').includes(active));
+    }
+    for (const node of drawing.current.querySelectorAll('[data-id]'))
+      node.classList.toggle('lit', node.dataset.id === active);
+  }, [active, svg]);
+  function show(e) {
+    const node = e.target.closest('[data-name]');
+    if (!node || panning || busy) {
+      setTip(null);
       return;
     }
-    
-    try {
-      // 检查是否需要编码修复
-      let processedSvg = svgContent;
-      
-      // 确保SVG内容是UTF-8编码
-      if (!svgContent.includes('<?xml') && !svgContent.includes('encoding=')) {
-        processedSvg = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n${processedSvg}`;
-      }
-      
-      // 检查并确保内容是有效的SVG
-      if (!isValidSvg(processedSvg)) {
-        console.warn('SVG validation failed, attempting content fix');
-        
-        // 尝试修复一些常见的SVG格式问题
-        if (!processedSvg.includes('<svg')) {
-          // 如果没有svg标签，尝试创建一个基本的svg
-          processedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600">
-            <text x="50" y="50" font-size="20" fill="red">SVG内容无效，无法显示</text>
-          </svg>`;
-        } else if (!processedSvg.includes('xmlns=')) {
-          // 如果缺少xmlns属性，添加它
-          processedSvg = processedSvg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-        }
-      }
-      
-      // 创建SVG URL
-      const url = createSvgUrl(processedSvg);
-      console.log('Created SVG URL:', !!url);
-      setSvgUrl(url);
-      setError(null);
-    } catch (err) {
-      console.error('Error creating SVG URL:', err);
-      setError(`Failed to create SVG URL: ${err.message}`);
+    const rect = node.getBoundingClientRect();
+    const bounds = canvas.current.getBoundingClientRect();
+    const top = rect.top - bounds.top;
+    if (e.pointerType === 'touch') return;
+    setTip({
+      ...node.dataset,
+      x: Math.min(bounds.width - 110, Math.max(110, rect.left + rect.width / 2 - bounds.left)),
+      y: top > 52 ? top - 46 : rect.bottom - bounds.top + 10,
+    });
+  }
+  function activate(e) {
+    const node = e.target.closest('[data-name]');
+    if (!node || busy || (e.type === 'click' && moved.current)) return;
+    select({ id: node.dataset.id, name: node.dataset.name });
+    setTip(null);
+    explore(node.dataset.name);
+  }
+  function start(e) {
+    if (e.button !== 0 || !e.isPrimary) return;
+    moved.current = false;
+    drag.current = { x: e.clientX, y: e.clientY, camera };
+  }
+  function shift(e) {
+    const d = drag.current;
+    if (!d || !e.isPrimary || !e.buttons) return;
+    const dx = e.clientX - d.x,
+      dy = e.clientY - d.y;
+    if (!moved.current && Math.hypot(dx, dy) < 5) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    moved.current = true;
+    pan(true);
+    setTip(null);
+    move({ ...camera, x: d.camera.x + dx, y: d.camera.y + dy });
+  }
+  function pinchZoom(e) {
+    if (e.touches.length !== 2) {
+      pinch.current = 0;
+      return;
     }
-
-    // 清理函数
-    return () => {
-      if (svgUrl) {
-        cleanupSvgUrl(svgUrl);
-      }
-    };
-  }, [svgContent]);
-
-  // 监听object加载错误
-  useEffect(() => {
-    if (renderMethod === 'object' && objectRef.current) {
-      const handleError = () => {
-        console.error('SVG object failed to load');
-        setError('SVG object failed to load');
-        // 尝试切换到图片渲染
-        setRenderMethod('img');
-      };
-      
-      objectRef.current.addEventListener('error', handleError);
-      return () => {
-        if (objectRef.current) {
-          objectRef.current.removeEventListener('error', handleError);
-        }
-      };
-    }
-  }, [renderMethod, objectRef.current]);
-
-  // 错误状态渲染
-  if (error && renderMethod === 'inline') {
-    // 当所有方法都失败时，尝试直接插入SVG内容
-    return (
-      <div className={`svg-container relative ${className || ''} ${isArchitectureDiagram ? 'architecture-svg' : ''}`} style={style}>
-        {renderZoomControls}
-        <div 
-          className="svg-wrapper overflow-auto border border-gray-200 rounded"
-          style={{ 
-            minHeight: isArchitectureDiagram ? '280px' : '300px',
-            maxHeight: '600px'
-          }}
-          onWheel={handleWheel}
-        >
-          <div
-            style={{
-              transform: `scale(${zoomLevel})`,
-              transformOrigin: 'top left',
-              transition: 'transform 0.2s ease-in-out'
-            }}
-            dangerouslySetInnerHTML={{ __html: svgContent }}
-          />
-        </div>
-      </div>
-    );
+    drag.current = null;
+    moved.current = true;
+    pan(true);
+    const [a, b] = e.touches;
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const box = canvas.current.getBoundingClientRect();
+    if (pinch.current)
+      zoom(
+        distance / pinch.current,
+        (a.clientX + b.clientX - box.left - box.right) / 2,
+        (a.clientY + b.clientY - box.top - box.bottom) / 2,
+      );
+    pinch.current = distance;
   }
-  
-  if (error) {
-    return (
-      <div className={`svg-error ${className || ''}`} style={style}>
-        <p>Error: {error}</p>
-        <p>SVG Content Preview: {svgContent ? svgContent.substring(0, 100) + '...' : 'none'}</p>
-        <button 
-          onClick={() => setRenderMethod(renderMethod === 'object' ? 'img' : 'inline')}
-          className="px-2 py-1 mt-2 text-xs bg-blue-500 text-white rounded"
-        >
-          Try alternate render method
-        </button>
-      </div>
-    );
+  function end() {
+    pan(false);
+    drag.current = null;
   }
-
-  if (!svgUrl) {
-    return (
-      <div className={`svg-loading ${className || ''}`} style={style}>
-        <p>Loading SVG...</p>
-      </div>
-    );
-  }
-
-  // 为架构图添加控制功能
-  const renderZoomControls = isArchitectureDiagram && (
-    <div className="absolute top-2 right-2 bg-white bg-opacity-90 rounded p-1 flex flex-col space-y-1 shadow-md">
-      <div className="flex space-x-1">
-        <button 
-          onClick={handleZoomOut}
-          disabled={zoomLevel <= 0.3}
-          className="p-1 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
-          title="Zoom Out"
-        >
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          <line x1="8" y1="11" x2="14" y2="11"></line>
-        </svg>
-      </button>
-      <button 
-        onClick={handleResetZoom}
-        className="px-2 py-1 bg-gray-200 rounded hover:bg-gray-300 text-xs font-mono"
-        title="Reset Zoom"
-      >
-        {Math.round(zoomLevel * 100)}%
-      </button>
-      <button 
-        onClick={handleZoomIn}
-        disabled={zoomLevel >= 3.0}
-        className="p-1 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
-        title="Zoom In"
-      >
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          <line x1="11" y1="8" x2="11" y2="14"></line>
-          <line x1="8" y1="11" x2="14" y2="11"></line>
-        </svg>
-      </button>
-      </div>
-      <div className="text-xs text-gray-500 text-center px-1" title="Hold Ctrl/Cmd + scroll to zoom">
-        Ctrl+scroll
-      </div>
-    </div>
-  );
-
-  // 根据渲染方法选择不同的渲染策略
-  if (renderMethod === 'img') {
-    return (
-      <div className={`svg-container relative ${className || ''} ${isArchitectureDiagram ? 'architecture-svg' : ''}`} ref={containerRef} style={style}>
-        {renderZoomControls}
-        <div 
-          className="svg-wrapper overflow-auto border border-gray-200 rounded"
-          style={{ 
-            minHeight: isArchitectureDiagram ? '280px' : '300px',
-            maxHeight: '600px'
-          }}
-          onWheel={handleWheel}
-        >
-          <img
-            src={svgUrl}
-            alt="Architecture Diagram"
-            className="svg-image"
-            style={{ 
-              width: '100%',
-              minHeight: isArchitectureDiagram ? '280px' : '300px',
-              transform: `scale(${zoomLevel})`,
-              transformOrigin: 'top left',
-              transition: 'transform 0.2s ease-in-out'
-            }}
-            onError={() => {
-              console.error('SVG image failed to load');
-              setError('SVG image failed to load');
-              setRenderMethod('inline');
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-  
-  // 默认使用object渲染
   return (
-    <div className={`svg-container relative ${className || ''} ${isArchitectureDiagram ? 'architecture-svg' : ''}`} ref={containerRef} style={style}>
-      {renderZoomControls}
-      <div 
-        className="svg-wrapper overflow-auto border border-gray-200 rounded"
-        style={{ 
-          minHeight: isArchitectureDiagram ? '280px' : '300px',
-          maxHeight: '600px'
+    <div className="map dotted" ref={canvas}>
+      <div
+        className={`viewport ${panning ? 'dragging' : ''}`}
+        onTouchStart={pinchZoom}
+        onTouchMove={pinchZoom}
+        onTouchEnd={pinchZoom}
+        onPointerDown={start}
+        onPointerMove={shift}
+        onPointerUp={end}
+        onPointerCancel={end}
+        onPointerLeave={() => {
+          if (!panning) end();
+          setTip(null);
+        }}
+        onPointerOver={show}
+        onPointerOut={(e) => {
+          if (!e.relatedTarget?.closest?.('[data-name]')) setTip(null);
+        }}
+        onFocus={show}
+        onBlur={() => setTip(null)}
+        onClick={activate}
+        onKeyDown={(e) => {
+          if (['Enter', ' '].includes(e.key)) {
+            e.preventDefault();
+            activate(e);
+          }
         }}
       >
-        <object
-          ref={objectRef}
-          type="image/svg+xml"
-          data={svgUrl}
-          className="svg-object"
-          width="100%"
-          style={{ 
-            minHeight: isArchitectureDiagram ? '280px' : '300px',
-            transform: `scale(${zoomLevel})`,
-            transformOrigin: 'top left',
-            transition: 'transform 0.2s ease-in-out'
-          }}
-        >
-          <p>Your browser cannot display this SVG.</p>
-        </object>
+        <div
+          ref={drawing}
+          className="drawing"
+          style={{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.k})` }}
+        />
+      </div>
+      {tip && !busy && (
+        <div className="tip" style={{ left: tip.x, top: tip.y }}>
+          Explore <b>{tip.name}</b>
+          <ArrowUpRight size={15} />
+        </div>
+      )}
+      {busy === 'module' && (
+        <div className="progress" role="status">
+          <LoaderCircle className="spin" />
+          Exploring {selected?.name}…<button onClick={cancel}>Cancel</button>
+        </div>
+      )}
+      <div className="map-footer">
+        {svg.querySelector('[data-name]') ? (
+          <span>
+            <MousePointer2 size={15} />
+            Select a component to explore
+          </span>
+        ) : (
+          <span>Simplified view</span>
+        )}
+        <div className="tools">
+          <button aria-label="Zoom out" disabled={camera.k <= 0.3} onClick={() => zoom(1 / 1.2)}>
+            <Minus />
+          </button>
+          <button title="Reset zoom" onClick={() => move(origin)}>
+            {Math.round(camera.k * 100)}%
+          </button>
+          <button aria-label="Zoom in" disabled={camera.k >= maxZoom} onClick={() => zoom(1.2)}>
+            <Plus />
+          </button>
+          <i />
+          <button title="Fit diagram" onClick={() => move(origin)}>
+            <Scan />
+          </button>
+        </div>
       </div>
     </div>
   );
 }
-
-// Memoize the component to prevent unnecessary rerenders
-export default memo(SvgDisplay); 

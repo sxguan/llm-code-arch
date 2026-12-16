@@ -1,4 +1,5 @@
 import graphviz
+import textwrap
 import os
 import re
 import json
@@ -9,7 +10,24 @@ from dotenv import load_dotenv
 load_dotenv()
 anthropic = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
-def generate_architecture_svg(github_link: str, project_structure: str, make_clickable: bool = False) -> str:
+def architecture_graph(direction: str) -> graphviz.Digraph:
+    dot = graphviz.Digraph()
+    dot.attr(rankdir=direction, nodesep="0.48", ranksep="0.85",
+             bgcolor="transparent", pad="0.2", fontname="Helvetica")
+    dot.attr("node", shape="box", style="rounded,filled", fontname="Helvetica",
+             fontsize="14", margin="0.28,0.20", color="#d1d5db", fillcolor="white")
+    dot.attr("edge", fontname="Helvetica", fontsize="11", color="#939aa4",
+             fontcolor="#636974", arrowsize="0.7", penwidth="1.4")
+    return dot
+
+
+def component_label(component: Dict) -> str:
+    description = textwrap.fill(str(component.get('description') or ''), width=32)
+    return f"{component['name']}\n{description}"
+
+
+def generate_architecture_svg(github_link: str, project_structure: str, make_clickable: bool = False,
+                              vertical_layout: bool = False) -> str:
     """
     Generate architecture SVG based on project structure
     """
@@ -20,10 +38,8 @@ def generate_architecture_svg(github_link: str, project_structure: str, make_cli
         # Use LLM to filter and analyze important components
         filtered_components = analyze_project_with_llm(github_link, project_structure)
         
-        dot = graphviz.Digraph()
-        # Use LR (left to right) for better wide diagram handling
-        dot.attr(rankdir="LR")
-        
+        dot = architecture_graph("TB" if vertical_layout else "LR")
+
         # Extract repository name from GitHub link
         repo_name = github_link.split("/")[-1].replace(".git", "")
         dot.attr(label=f"Architecture of {repo_name}", fontsize="20")
@@ -34,28 +50,16 @@ def generate_architecture_svg(github_link: str, project_structure: str, make_cli
             
             # Add nodes for each major component
             for component in filtered_components:
-                label = f"{component['name']}\n{component['description']}"
-                node_attrs = {
-                    "shape": "box", 
-                    "style": "rounded,filled", 
-                    "fillcolor": "lightskyblue"
-                }
-                
-                # Add click functionality for overview diagrams
+                attrs = {}
                 if make_clickable:
-                    node_attrs["URL"] = f"javascript:drillDown('{component['name']}')"
-                    node_attrs["target"] = "_parent"
-                    node_attrs["tooltip"] = f"Click to explore {component['name']} module"
-                    node_attrs["style"] = "rounded,filled,bold"
-                    node_attrs["fillcolor"] = "lightblue"
-                
-                dot.node(component['name'], label, **node_attrs)
-            
+                    attrs["tooltip"] = f"Explore {component['name']}"
+                dot.node(component['name'], component_label(component), **attrs)
+
             # Add relationships
             for component in filtered_components:
                 for dependency in component.get('dependencies', []):
                     dot.edge(component['name'], dependency, 
-                             label=component.get('dependency_details', {}).get(dependency, ''))
+                             label=textwrap.fill(component.get('dependency_details', {}).get(dependency) or '', width=19))
         else:
             # Fallback to traditional parsing if LLM analysis fails
             print("Falling back to traditional project structure parsing")
@@ -105,9 +109,8 @@ def generate_module_architecture_svg(github_link: str, project_structure: str, m
         # Use LLM to analyze the specific module
         module_components = analyze_module_with_llm(github_link, project_structure, module_name)
         
-        dot = graphviz.Digraph()
-        dot.attr(rankdir="TB")  # Top to bottom for module details
-        
+        dot = architecture_graph("TB")
+
         # Extract repository name from GitHub link
         repo_name = github_link.split("/")[-1].replace(".git", "")
         dot.attr(label=f"Module: {module_name} - {repo_name}", fontsize="20")
@@ -117,17 +120,13 @@ def generate_module_architecture_svg(github_link: str, project_structure: str, m
             
             # Add nodes for each component in the module
             for component in module_components:
-                label = f"{component['name']}\n{component['description']}"
-                dot.node(component['name'], label, 
-                        shape="box", 
-                        style="rounded,filled", 
-                        fillcolor="lightgreen")
-            
+                dot.node(component['name'], component_label(component))
+
             # Add relationships within the module
             for component in module_components:
                 for dependency in component.get('dependencies', []):
                     dot.edge(component['name'], dependency, 
-                             label=component.get('dependency_details', {}).get(dependency, ''))
+                             label=textwrap.fill(component.get('dependency_details', {}).get(dependency) or '', width=19))
         else:
             # Fallback: show files in the module
             print(f"No LLM analysis available, showing file structure for {module_name}")
@@ -500,3 +499,50 @@ def add_relationships(dot, components):
         for component in components:
             if component not in ["utils", "root", "docs", "tests"]:
                 dot.edge(component, "utils", style="dashed")
+
+
+def directory_diagram(structure: str, repo: str, path: List[str], vertical: bool):
+    """Render the largest direct children from github_analyzer's indented tree."""
+    folders = {}
+    files = []
+    stack = []
+    for line in structure.splitlines():
+        name = line.lstrip()
+        depth = (len(line) - len(name)) // 4
+        del stack[depth:]
+        if name.endswith('/'):
+            folder = name[:-1]
+            if stack == path:
+                folders[folder] = 0
+            stack.append(folder)
+        elif stack == path:
+            files.append(name)
+        elif stack[:len(path)] == path and len(stack) > len(path):
+            folder = stack[len(path)]
+            folders[folder] = folders.get(folder, 0) + 1
+
+    dot = architecture_graph("LR" if vertical else "TB")
+    count = sum(folders.values()) + len(files)
+    current = path[-1] if path else repo
+    dot.node("parent", graphviz.escape(current) + f"\n{count:,} files")
+    # Bound the number of siblings so a monorepo still fits on one screen.
+    limit = 6 if vertical else 5
+    children = sorted(folders, key=folders.get, reverse=True)[:limit]
+    for i, folder in enumerate(children):
+        key = f"folder_{i}"
+        dot.node(key, graphviz.escape(folder) + f"\n{folders[folder]:,} files")
+        dot.edge("parent", key)
+    shown = files[:limit] if not children else []
+    for i, filename in enumerate(shown):
+        key = f"leaf_{i}"
+        dot.node(key, graphviz.escape(filename))
+        dot.edge("parent", key)
+
+    summary = (f"**Directory view** · `{'/'.join([repo] + path)}`\n\n"
+               f"{count:,} files across {len(folders)} subfolders and the current directory. "
+               "Arrows show folder contents.")
+    if children:
+        summary += f" Select a folder to open it. Showing {len(children)} of {len(folders)} folders by file count."
+    elif shown:
+        summary += f" Showing {len(shown)} of {len(files)} files."
+    return dot.pipe(format="svg").decode("utf-8"), summary
