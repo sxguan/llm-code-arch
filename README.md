@@ -1,212 +1,94 @@
-# LLM Code Architecture Visualizer
+# ArchLens
 
-This project provides a web application that allows users to input a GitHub repository link and automatically generates interactive, hierarchical architecture diagrams for the code project. Users can explore the codebase at different levels of detail and ask questions through an intelligent chat interface.
+Explore a GitHub repository as an interactive diagram. Follow a connection, open a component, and ask how it fits into the rest of the project.
 
-## Features
-
-### 🏗️ **Hierarchical Architecture Visualization**
-- **Multi-Level Exploration**: Start with a high-level overview, then drill down into specific modules
-- **Clickable Components**: Click on any module in the overview diagram to explore its internal architecture
-- **Navigation Controls**: Easy back button and breadcrumb navigation to move between levels
-- **Smart Module Analysis**: AI-powered analysis of internal module structure and relationships
-
-### 🔍 **Advanced Zoom & Navigation**
-- **Content-Aware Zoom**: Zoom in/out on diagram content with proper scaling (30% - 300%)
-- **Multiple Zoom Methods**: 
-  - Zoom buttons with visual feedback
-  - Mouse wheel zoom (Ctrl/Cmd + scroll)
-  - One-click reset to 100%
-- **Smooth Interactions**: Animated transitions and scrollable containers for large diagrams
-
-### 🤖 **Intelligent Analysis**
-- **GitHub Repository Analysis**: Automatically clones and analyzes repository structure
-- **AI-Powered Insights**: Uses Claude LLM to identify key architectural components and relationships
-- **Interactive Q&A**: Chat with the LLM about the codebase to understand its architecture
-- **Context-Aware Responses**: Different analysis depth based on current view level
-
-### 🎨 **Modern Interface**
-- **Responsive Design**: Clean, intuitive web interface built with Next.js and Tailwind CSS
-- **Session Management**: Multiple chat sessions with persistent architecture exploration
-- **Visual Feedback**: Clear indicators for current level, navigation path, and interaction hints
-
-## Project Structure
-
-The project consists of two main components:
-- **llm-backend**: The backend implementation of the project (Python/FastAPI)
-- **llm-frontend**: The frontend implementation of the project (Next.js)
+[Quick start](#quick-start) · [Diagram controls](#diagram-controls) · [How it works](#how-it-works)
 
 ## Screenshots
 
-### Application Interface
-![image](images/interface.png)
-### Enter Github Link
-![image](images/input.png)
-### Architecture Diagram Example
-![image](images/diagram.png)
-### Click P2P Network Module
-![image](images/click.png)
-### P2P Network Example
-![image](images/p2p_network.png)
+### From a GitHub URL to a folder map
 
-## Setup and Installation
+Choose **React**, select **Analyze**, then open `packages` and use the breadcrumb to return. This recording uses the actual `facebook/react` directory tree. Download time is shortened.
 
-### Backend Setup (llm-backend)
+![ArchLens selects the React example, highlights folders, opens packages and returns to the repository root](images/folders.gif)
 
-1. Navigate to the backend directory:
-   ```
-   cd llm-backend
-   ```
+### Explore a component and ask a question
 
-2. Install required dependencies:
-   ```
-   pip install -r requirements.txt
-   ```
+Hover over **FastAPI** to highlight its connections, open the module, then ask how the diagram becomes interactive. This recording uses the ArchLens interface with sample architecture data and scripted chat replies.
 
-   Required packages:
-   - fastapi
-   - uvicorn
-   - anthropic
-   - python-dotenv
-   - graphviz
-   - requests
-   - pydantic
-   - gitpython
+![The FastAPI component lights up, opens into a service diagram, and a chat response explains how the SVG becomes interactive before the user switches to dark mode](images/architecture.gif)
 
-3. Configure your environment variables:
-   - Add your API key to the `.env` file:
-     ```
-     ANTHROPIC_API_KEY=your_api_key_here
-     ```
+## Quick start
 
-4. Start the backend server:
-   ```
-   uvicorn main:app --reload
-   ```
+Install Git, Python 3.11+, Node.js 20+ with npm, and the [Graphviz system package](https://graphviz.org/download/). The Python package calls the `dot` executable. Run `dot -V` to check that it is on your PATH.
 
-### Frontend Setup (llm-frontend)
-
-1. Navigate to the frontend directory:
-   ```
-   cd llm-frontend
-   ```
-
-2. Install required dependencies:
-   ```
-   npm install
-   ```
-
-   Key dependencies:
-   - next
-   - react
-   - react-dom
-   - uuid
-   - tailwindcss
-
-3. Start the development server:
-   ```
-   npm run dev
-   ```
-
-4. Open your browser and navigate to `http://localhost:3000` (or the port shown in your terminal)
-
-## Usage
-
-### Basic Workflow
-
-1. **Start Analysis**: Enter a GitHub repository URL in the input field
-2. **Explore Overview**: The application generates a high-level architecture diagram showing main modules
-3. **Drill Down**: Click on any module box to explore its internal structure and components
-4. **Navigate**: Use the back button or breadcrumb navigation to return to previous levels
-5. **Chat & Learn**: Ask questions about the codebase through the intelligent chat interface
-
-### Diagram Interaction
-
-#### **Hierarchical Navigation**
-- **Overview Level**: Shows 5-8 main architectural components and their relationships
-- **Module Level**: Displays internal structure, subcomponents, and functions within a selected module
-- **Clickable Elements**: Module boxes in overview diagrams are clickable (indicated by hover effects)
-- **Navigation Path**: Breadcrumb showing current location (e.g., "Project → Backend → Services")
-
-#### **Zoom Controls**
-- **Zoom In/Out**: Use the `+` and `-` buttons in the top-right corner
-- **Mouse Wheel**: Hold `Ctrl` (or `Cmd` on Mac) + scroll for precise zoom control
-- **Reset Zoom**: Click the percentage button (e.g., "150%") to return to 100%
-- **Zoom Range**: Scale between 30% and 300% for optimal viewing
-- **Scroll Navigation**: When zoomed in, scroll within the diagram area to explore different sections
-
-#### **Visual Indicators**
-- **Current Level**: Header shows "Project Architecture Diagram" or "Module: [Name]"
-- **Navigation Hints**: Instructions like "Click modules to explore" or "Detailed module view"
-- **Interactive Elements**: Hover effects on clickable components
-- **Loading States**: Visual feedback during analysis and diagram generation
-
-### Tips for Best Experience
-
-1. **Start Broad**: Begin with the overview to understand the overall architecture
-2. **Focus Deep**: Click on modules you're most interested in for detailed analysis
-3. **Use Zoom**: Zoom in on complex diagrams to see details clearly
-4. **Ask Questions**: Use the chat to get explanations about specific components or relationships
-5. **Multiple Sessions**: Create new sessions to compare different repositories
-
-## Technical Architecture
-
-### Backend Architecture (llm-backend)
-
-The backend has been enhanced with hierarchical analysis capabilities:
-
-- **Multi-Level Analysis**: Support for both overview and module-specific analysis
-- **Smart Component Detection**: LLM-powered identification of architectural components
-- **Clickable SVG Generation**: Dynamic generation of interactive diagrams with JavaScript hooks
-- **Navigation State Management**: API support for drill-down requests and navigation paths
-
-#### Key Components
-
-- **main.py**: FastAPI application with enhanced `/analyze` endpoint supporting drill-down
-- **service/github_analyzer.py**: Repository cloning and structure analysis
-- **service/graph_builder.py**: 
-  - `generate_architecture_svg()`: Creates overview diagrams with clickable elements
-  - `generate_module_architecture_svg()`: Generates detailed module diagrams
-  - `analyze_module_with_llm()`: AI-powered module analysis
-- **service/llm_client.py**: Claude API integration with context-aware prompts
-- **schema.py**: Enhanced request/response models with navigation support
-
-#### API Enhancements
-
-The `/analyze` endpoint now supports:
-```json
-{
-  "github_link": "https://github.com/user/repo",
-  "history": [...],
-  "drill_down_module": "module_name",  // For module-specific analysis
-  "current_path": ["path", "to", "module"],  // Navigation breadcrumb
-  "force_initial": false
-}
+```sh
+git clone https://github.com/sxguan/llm-code-arch.git
+cd llm-code-arch
 ```
 
-Response includes:
-```json
-{
-  "text": "Analysis text...",
-  "svg": "<svg>...</svg>",
-  "level": "overview|module",
-  "current_module": "module_name",
-  "navigation_path": ["path", "to", "current"]
-}
+### 1. Start the API
+
+From the repository root, create a Python environment and install the backend dependencies.
+
+```sh
+cd llm-backend
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-### Frontend Architecture (llm-frontend)
+For AI analysis and chat, set `ANTHROPIC_API_KEY` in your shell before starting the server. Keep your key out of Git. Claude requests may incur charges.
 
-The frontend implements sophisticated state management for hierarchical navigation:
+```sh
+python -m uvicorn main:app --reload --port 8000
+```
 
-- **Navigation State**: Tracks current level, module, and breadcrumb path
-- **Interactive SVG**: Handles clicks on diagram elements to trigger drill-down
-- **Zoom Management**: Advanced zoom controls with transform-based scaling
-- **Session Persistence**: Maintains navigation state across chat sessions
+### 2. Start the web app
 
-#### Key Features
+Open a second terminal at the repository root.
 
-- **Global Function Binding**: `window.drillDown()` for SVG click handling
-- **Smooth Transitions**: CSS transforms with easing for zoom operations
-- **Responsive Design**: Adaptive layout for different diagram sizes
-- **Error Handling**: Graceful fallbacks for analysis failures
+```sh
+cd llm-frontend
+npm ci
+npm run dev
+```
 
+Open [localhost:3000](http://localhost:3000). Paste a public GitHub repository URL or select an example, then choose **Analyze**.
+
+## Diagram controls
+
+| Action | Control |
+| --- | --- |
+| Highlight connections | Hover over a component or focus it with Tab |
+| Open a component or folder | Click, tap, or press Enter or Space |
+| Return to a previous diagram | Select its name in the breadcrumb |
+| Pan | Drag the canvas |
+| Zoom from 30% to 800% | Use **−** or **+**, pinch, or scroll while holding Ctrl or ⌘ |
+| Reset the view | Select the zoom percentage or the fit icon |
+| Send a question | Press Enter. Shift + Enter adds a line break |
+| Compare repositories | Choose **New session**, then use **Sessions** to switch |
+
+Sessions keep diagrams, navigation paths and conversations in memory until you reload the tab. The theme preference is saved locally.
+
+## How it works
+
+- **Architecture view** uses Claude to infer components and relationships from a repository's file tree. Check inferred dependencies against the source before relying on them.
+- **Directory view** is available when the initial Claude request fails, including when the API key is rejected. Arrows show containment. The diagram shows the largest subfolders by file count, or a sample of files in a leaf directory. AI chat is unavailable in this view.
+- **Rendering** uses Graphviz to lay out the SVG. The Next.js client copies supported shapes and text into the canvas and handles highlighting, zooming and navigation.
+
+The FastAPI backend makes a temporary shallow clone for each new analysis or drill-down. Returning to an earlier diagram reuses the copy in the browser. AI analysis sends the repository URL and directory listing to Claude. Follow-up questions include conversation history.
+
+| Area | Source |
+| --- | --- |
+| Repository access | [github_analyzer.py](llm-backend/service/github_analyzer.py) |
+| Analysis and chat | [llm_client.py](llm-backend/service/llm_client.py) |
+| Diagram generation | [graph_builder.py](llm-backend/service/graph_builder.py) |
+| API routes and request models | [main.py](llm-backend/main.py) · [schema.py](llm-backend/schema.py) |
+| Canvas and chat | [SvgDisplay.js](llm-frontend/src/app/components/SvgDisplay.js) · [Chat.js](llm-frontend/src/app/components/Chat.js) |
+
+## Troubleshooting
+
+- **Only folders appear.** Check the notice in Chat, verify the API key and model access, then restart the backend and start a new session.
+- **The analysis service is unreachable.** Check [FastAPI docs](http://localhost:8000/docs) and confirm the frontend is running on `localhost:3000` or `localhost:3001`.
+- **A repository cannot be read.** Use the repository root URL and check that your local Git installation can clone it.
