@@ -1,5 +1,7 @@
 # ArchLens
 
+**[Open ArchLens at archlens.sxguan.com](https://archlens.sxguan.com)**
+
 Explore a GitHub repository as an interactive diagram. Follow a connection, open a component, and ask how it fits into the rest of the project.
 
 [Deploy the website](#deploy-the-website) · [Connect a local agent](#connect-a-local-agent) · [Local development](#quick-start) · [Diagram controls](#diagram-controls)
