@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Generated from the local agent source allowlist
+/public/archlens-agent.zip
+/archlens-web.zip

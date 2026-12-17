@@ -4,7 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack",
+    "agent:package": "python3 ../llm-backend/build_agent.py",
+    "prebuild": "npm run agent:package",
     "build": "next build",
+    "build:web": "ARCHLENS_STATIC=1 npm run build",
+    "postbuild:web": "python3 -c \"import shutil; shutil.make_archive('archlens-web', 'zip', 'out')\"",
     "start": "next start",
     "lint": "next lint"
   },

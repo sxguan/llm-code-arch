@@ -1,5 +1,8 @@
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Literal
+
+Subscription = Literal["codex", "claude-code"]
+Provider = Literal["anthropic", "codex", "claude-code"]
 
 class Message(BaseModel):
     role: str  # 'user' or 'assistant'
@@ -7,6 +10,7 @@ class Message(BaseModel):
     svg: Optional[str] = None
 
 class AnalyzeRequest(BaseModel):
+    provider: Provider = "anthropic"
     github_link: str
     history: List[Message]
     force_initial: Optional[bool] = False

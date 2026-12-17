@@ -1,22 +1,36 @@
 import os
+from pathlib import Path
 from anthropic import Anthropic
-from schema import Message
-from dotenv import load_dotenv
-from service.github_analyzer import get_file_content
+from schema import Message, Provider
+from dotenv import dotenv_values
+from service.subscription import subscription_text
 
-load_dotenv()
-anthropic = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
-def analyze_with_claude(history: list[Message], github_link: str, structure: str, drill_down_module: str = None, file_content: dict = None) -> str:
-    # Convert historical messages to Anthropic Messages API format
-    messages = []
-    
-    for msg in history:
-        messages.append({
-            "role": msg.role,
-            "content": msg.content
-        })
-    
+class MissingApiKey(Exception):
+    pass
+
+
+def complete(provider: Provider, system: str, messages: list[dict], *, diagram: bool = False) -> str:
+    if provider != "anthropic":
+        return subscription_text(provider, system, messages)
+
+    key = os.getenv("ANTHROPIC_API_KEY")
+    if key is None:
+        key = dotenv_values(Path(__file__).resolve().parents[1] / ".env").get("ANTHROPIC_API_KEY")
+    if not key:
+        raise MissingApiKey
+    model = "claude-haiku-4-5-20251001" if diagram else "claude-sonnet-4-6"
+    response = Anthropic(api_key=key).messages.create(
+        model=model, system=system, messages=messages, max_tokens=2000,
+        temperature=0.2 if diagram else 0.5,
+    )
+    return response.content[0].text
+
+
+def analyze_repository(history: list[Message], github_link: str, structure: str,
+                       drill_down_module: str = None, file_content: dict = None,
+                       provider: Provider = "anthropic") -> str:
+    messages = [{"role": msg.role, "content": msg.content} for msg in history]
     # Prepare system message
     system_content = f"""You are analyzing a GitHub repository at {github_link}."""
     
@@ -82,33 +96,4 @@ Be concise but thorough in your analysis."""
                 {"role": "user", "content": f"Please analyze this GitHub repository: {github_link}"}
             ]
 
-    # Use Messages API with system message as a top-level parameter
-    response = anthropic.messages.create(
-        model="claude-3-opus-20240229",
-        system=system_content,
-        messages=messages,
-        max_tokens=2000,
-        temperature=0.5
-    )
-
-    return response.content[0].text
-
-
-# def analyze_with_claude(history: list[Message], github_link: str, structure: str) -> str:
-#     # Mock Claude analysis response
-#     return f"""
-# This GitHub repository at {github_link} appears to be a blockchain-based education system.
-
-# 📁 Project Structure:
-# {structure}
-
-# 🧠 Key Components:
-# - `main.py`: Application entry point.
-# - `service/`: Business logic and API handling.
-# - `chaincode/`: Smart contract logic.
-# - `sdk/`: Interface to Hyperledger Fabric.
-
-# ➡️ Data likely flows from Web UI → Service Layer → Fabric SDK → Chaincode.
-
-# 📝 Note: This is a mock response. Replace with real Claude output later.
-# """
+    return complete(provider, system_content, messages)

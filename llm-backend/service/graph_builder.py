@@ -3,12 +3,11 @@ import textwrap
 import os
 import re
 import json
-from anthropic import Anthropic
+from schema import Provider
+from service.llm_client import complete
+from service.subscription import SubscriptionError
 from typing import Dict, List
-from dotenv import load_dotenv
 
-load_dotenv()
-anthropic = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
 def architecture_graph(direction: str) -> graphviz.Digraph:
     dot = graphviz.Digraph()
@@ -27,7 +26,7 @@ def component_label(component: Dict) -> str:
 
 
 def generate_architecture_svg(github_link: str, project_structure: str, make_clickable: bool = False,
-                              vertical_layout: bool = False) -> str:
+                              vertical_layout: bool = False, provider: Provider = "anthropic") -> str:
     """
     Generate architecture SVG based on project structure
     """
@@ -36,7 +35,7 @@ def generate_architecture_svg(github_link: str, project_structure: str, make_cli
         print(f"Project structure size: {len(project_structure)} characters")
         
         # Use LLM to filter and analyze important components
-        filtered_components = analyze_project_with_llm(github_link, project_structure)
+        filtered_components = analyze_project_with_llm(github_link, project_structure, provider)
         
         dot = architecture_graph("TB" if vertical_layout else "LR")
 
@@ -94,12 +93,15 @@ def generate_architecture_svg(github_link: str, project_structure: str, make_cli
             return create_default_svg(github_link, components if 'components' in locals() else {})
             
         return svg_result
+    except SubscriptionError:
+        raise
     except Exception as e:
         print(f"Error in generate_architecture_svg: {str(e)}")
         # Return a simple error SVG instead of throwing an exception
         return create_error_svg(github_link, str(e))
 
-def generate_module_architecture_svg(github_link: str, project_structure: str, module_name: str) -> str:
+def generate_module_architecture_svg(github_link: str, project_structure: str, module_name: str,
+                                     provider: Provider = "anthropic") -> str:
     """
     Generate architecture SVG for a specific module
     """
@@ -107,7 +109,7 @@ def generate_module_architecture_svg(github_link: str, project_structure: str, m
         print(f"Generating module SVG for {module_name} in {github_link}")
         
         # Use LLM to analyze the specific module
-        module_components = analyze_module_with_llm(github_link, project_structure, module_name)
+        module_components = analyze_module_with_llm(github_link, project_structure, module_name, provider)
         
         dot = architecture_graph("TB")
 
@@ -145,11 +147,14 @@ def generate_module_architecture_svg(github_link: str, project_structure: str, m
         
         return svg_result
         
+    except SubscriptionError:
+        raise
     except Exception as e:
         print(f"Error in generate_module_architecture_svg: {str(e)}")
         return create_error_svg(github_link, f"Failed to generate module diagram for {module_name}: {str(e)}")
 
-def analyze_module_with_llm(github_link: str, project_structure: str, module_name: str) -> List[Dict]:
+def analyze_module_with_llm(github_link: str, project_structure: str, module_name: str,
+                            provider: Provider = "anthropic") -> List[Dict]:
     """
     Use LLM to analyze a specific module and identify its internal components
     """
@@ -196,17 +201,10 @@ Project structure:
 Focus specifically on the {module_name} module and identify its internal architecture, subcomponents, and relationships.
 Return ONLY JSON without any additional text."""
 
-        response = anthropic.messages.create(
-            model="claude-3-haiku-20240307",
-            system=system_prompt,
-            messages=[{"role": "user", "content": user_message}],
-            max_tokens=2000,
-            temperature=0.2
+        response_text = complete(
+            provider, system_prompt, [{"role": "user", "content": user_message}], diagram=True
         )
-        
-        # Extract JSON from response
-        response_text = response.content[0].text
-        
+
         # Find JSON content
         json_match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', response_text)
         if json_match:
@@ -223,6 +221,8 @@ Return ONLY JSON without any additional text."""
             print(f"Failed to parse module LLM response as JSON: {e}")
             return []
             
+    except SubscriptionError:
+        raise
     except Exception as e:
         print(f"Error in analyze_module_with_llm: {str(e)}")
         return []
@@ -260,7 +260,8 @@ def extract_module_files(project_structure: str, module_name: str) -> List[str]:
     
     return files
 
-def analyze_project_with_llm(github_link: str, project_structure: str) -> List[Dict]:
+def analyze_project_with_llm(github_link: str, project_structure: str,
+                             provider: Provider = "anthropic") -> List[Dict]:
     """
     Use LLM to analyze project structure and identify important components.
     
@@ -317,17 +318,10 @@ Project structure:
 Identify the 5-8 most important architectural components and their relationships.
 Return ONLY JSON without any additional text."""
 
-        response = anthropic.messages.create(
-            model="claude-3-haiku-20240307",
-            system=system_prompt,
-            messages=[{"role": "user", "content": user_message}],
-            max_tokens=2000,
-            temperature=0.2
+        response_text = complete(
+            provider, system_prompt, [{"role": "user", "content": user_message}], diagram=True
         )
-        
-        # Extract JSON from response
-        response_text = response.content[0].text
-        
+
         # Find JSON content (may be wrapped in ```json blocks)
         json_match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', response_text)
         if json_match:
@@ -342,9 +336,10 @@ Return ONLY JSON without any additional text."""
             return components
         except json.JSONDecodeError as e:
             print(f"Failed to parse LLM response as JSON: {e}")
-            print(f"Raw response: {response_text}")
             return []
             
+    except SubscriptionError:
+        raise
     except Exception as e:
         print(f"Error in analyze_project_with_llm: {str(e)}")
         return []

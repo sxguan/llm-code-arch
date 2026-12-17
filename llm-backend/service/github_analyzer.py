@@ -3,7 +3,7 @@ import tempfile
 import git
 from pathlib import Path
 
-def get_project_structure(github_link: str) -> str:
+def get_project_structure(github_link: str, *, public_only: bool = False) -> str:
     """
     Clone a GitHub repository and return its directory structure as a string.
     
@@ -18,7 +18,15 @@ def get_project_structure(github_link: str) -> str:
         with tempfile.TemporaryDirectory() as tmpdir:
             # Clone the repository
             try:
-                git.Repo.clone_from(github_link, tmpdir, depth=1)
+                # The paired website only needs public repositories. Do not
+                # launch interactive Git sign-in or use the user's URL rewrites.
+                env = {
+                    "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper",
+                    "GIT_CONFIG_VALUE_0": "",
+                } if public_only else None
+                git.Repo.clone_from(github_link, tmpdir, depth=1, env=env)
             except git.exc.GitCommandError as e:
                 error_message = str(e)
                 if "not found" in error_message.lower() or "404" in error_message:

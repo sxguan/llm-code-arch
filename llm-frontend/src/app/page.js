@@ -16,10 +16,13 @@ import {
   CircleAlert,
   CircleHelp,
   Box,
+  Monitor,
 } from 'lucide-react';
 import SvgDisplay from './components/SvgDisplay';
 import Landing from './components/Landing';
 import Chat from './components/Chat';
+import AgentPanel from './components/AgentPanel';
+import useAgent from './useAgent';
 import { readDiagram } from './utils';
 
 function repoName(link) {
@@ -27,8 +30,11 @@ function repoName(link) {
 }
 
 export default function HomePage() {
+  const agent = useAgent();
   const [dark, setDark] = useState(false);
   const [link, setLink] = useState('');
+  const [selectedProvider, setProvider] = useState('anthropic');
+  const provider = agent.origin && selectedProvider === 'anthropic' ? 'codex' : selectedProvider;
   const [sessions, setSessions] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const session = sessions.find((s) => s.id === activeId);
@@ -44,6 +50,8 @@ export default function HomePage() {
   const view = session?.views.at(-1);
   useEffect(() => {
     setDark(localStorage.getItem('theme') === 'dark');
+    const saved = localStorage.getItem('archlens-provider');
+    if (['codex', 'claude-code'].includes(saved)) setProvider(saved);
     return () => request.current?.abort();
   }, []);
   useEffect(() => {
@@ -72,6 +80,10 @@ export default function HomePage() {
   }
   async function analyze(moduleName) {
     if (request.current) return;
+    if (!agent.ready) {
+      open('Local agent');
+      return;
+    }
     const initial = !session;
     const repo = session?.repo || link.trim().replace(/\/+$/, '');
     const content = initial ? repo : session.draft.trim();
@@ -87,13 +99,14 @@ export default function HomePage() {
     const history = moduleName ? [] : [...(session?.messages || []), { role: 'user', content }];
     if (!initial && !moduleName) setPending(history.at(-1));
     try {
-      const response = await fetch('http://localhost:8000/analyze', {
+      const response = await agent.request('/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          github_link: moduleName ? repo : content,
-          history,
+          github_link: repo,
+          provider: session?.provider || provider,
+          history: initial ? [] : history,
           force_initial: initial,
           directory_view: Boolean(session?.notice),
           vertical_layout: window.matchMedia('(max-width: 600px)').matches,
@@ -126,7 +139,15 @@ export default function HomePage() {
         { role: 'assistant', content: data.text || `Showing ${views.at(-1).name}.` },
       ];
       if (initial) {
-        const next = { notice: data.ai_notice, id: uuid(), repo, views, messages, draft: '' };
+        const next = {
+          notice: data.ai_notice,
+          id: uuid(),
+          repo,
+          provider,
+          views,
+          messages,
+          draft: '',
+        };
         setSessions((prev) => [next, ...prev]);
         switchTo(next);
       } else {
@@ -167,6 +188,19 @@ export default function HomePage() {
           </span>
         )}
         <nav>
+          {agent.origin && (
+            <button
+              className="agent-button"
+              disabled={agent.checking || !!busy}
+              aria-label={agent.ready ? 'Agent connected' : 'Connect agent'}
+              onClick={() => open('Local agent')}
+            >
+              <Monitor size={17} />
+              <span className={agent.ready ? 'signed-in' : ''}>
+                {agent.checking ? 'Checking…' : agent.ready ? 'Agent connected' : 'Connect agent'}
+              </span>
+            </button>
+          )}
           <button onClick={() => open('Sessions')} aria-label="Sessions">
             <History size={18} />
             <span>Sessions</span>
@@ -197,6 +231,14 @@ export default function HomePage() {
       </header>
       {!session ? (
         <Landing
+          agent={agent}
+          connect={() => open('Local agent')}
+          provider={provider}
+          onProviderChange={(next) => {
+            setProvider(next);
+            localStorage.setItem('archlens-provider', next);
+            setError('');
+          }}
           value={link}
           setValue={(v) => {
             setLink(v);
@@ -258,6 +300,7 @@ export default function HomePage() {
       )}
       <dialog
         ref={dialog}
+        onClose={() => setPopup('')}
         onClick={(e) => {
           if (e.target === dialog.current) dialog.current.close();
         }}
@@ -270,7 +313,15 @@ export default function HomePage() {
               <X />
             </button>
           </div>
-          {popup === 'Sessions' ? (
+          {popup === 'Local agent' ? (
+            <AgentPanel
+              agent={agent}
+              close={() => {
+                setError('');
+                dialog.current.close();
+              }}
+            />
+          ) : popup === 'Sessions' ? (
             <div className="sessions">
               <button onClick={() => switchTo(null)}>
                 <Plus />

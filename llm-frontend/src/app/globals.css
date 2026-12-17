@@ -381,6 +381,48 @@ h1 span {
   width: 16px;
   height: 16px;
 }
+.provider,
+.login-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.provider {
+  margin-top: 20px;
+}
+.provider select {
+  padding: 6px 8px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.signed-in::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #27a572;
+  margin-right: 6px;
+}
+.login-hint {
+  flex-basis: 100%;
+}
+.login-hint button {
+  color: var(--ink);
+  gap: 5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .help {
   position: absolute;
   bottom: 26px;
@@ -922,4 +964,78 @@ textarea {
   font-size: 13px;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+.agent-panel {
+  padding: 20px;
+  display: grid;
+  gap: 20px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.agent-panel section {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.agent-panel strong,
+.agent-panel label {
+  font-weight: 640;
+  color: var(--ink);
+}
+.agent-panel p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.agent-panel a,
+.agent-panel .disconnect {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  justify-self: start;
+  color: var(--ink);
+  font-weight: 550;
+  text-underline-offset: 3px;
+  padding: 4px 0;
+}
+.agent-panel a svg {
+  color: var(--accent);
+}
+.command,
+.pair-code {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.command {
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  background: var(--soft);
+  font-size: 13px;
+}
+.command code {
+  flex: 1;
+  user-select: all;
+}
+.pair-code input {
+  flex: 1;
+  border: 1px solid var(--wire);
+  border-radius: 9px;
+  padding: 11px;
+}
+.pair-code input:focus {
+  border-color: var(--accent);
+}
+.pair-code button {
+  height: 42px;
+  padding: 0 16px;
+}
+.agent-panel .error {
+  margin: 0;
+}
+@media (max-width: 600px) {
+  header:has(.agent-button) nav span {
+    display: none;
+  }
 }

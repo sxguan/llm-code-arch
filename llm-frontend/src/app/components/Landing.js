@@ -1,4 +1,5 @@
-import { ArrowRight, CircleHelp, Github, LoaderCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, CircleHelp, Github, LoaderCircle, RefreshCw } from 'lucide-react';
 import Blueprint from './Blueprint';
 
 const examples = [
@@ -30,7 +31,60 @@ const examples = [
   ],
 ];
 
-export default function Landing({ value, setValue, analyze, busy, help, cancel, error }) {
+function SubscriptionStatus({ provider, request }) {
+  const [status, setStatus] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request(`/subscription/${provider}`, {
+      signal: controller.signal,
+    })
+      .then((response) => response.json())
+      .then((data) => {
+        if (!controller.signal.aborted) setStatus(data);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setStatus({ detail: error.message });
+      });
+    return () => controller.abort();
+  }, [provider, attempt, request]);
+
+  if (!status) return <span role="status">Checking login…</span>;
+  if (status.ready)
+    return (
+      <span role="status" className="signed-in">
+        Signed in
+      </span>
+    );
+  return (
+    <div className="login-hint" role="status">
+      <span>{status.detail}</span>
+      <button
+        onClick={() => {
+          setStatus(null);
+          setAttempt(attempt + 1);
+        }}
+      >
+        <RefreshCw size={13} /> Check again
+      </button>
+    </div>
+  );
+}
+
+export default function Landing({
+  value,
+  setValue,
+  analyze,
+  busy,
+  help,
+  cancel,
+  error,
+  provider,
+  onProviderChange,
+  agent,
+  connect,
+}) {
   return (
     <main className="landing dotted">
       <div className="hero">
@@ -62,7 +116,11 @@ export default function Landing({ value, setValue, analyze, busy, help, cancel, 
             disabled={busy}
             onChange={(e) => setValue(e.target.value)}
           />
-          {busy ? (
+          {agent.origin && !agent.ready ? (
+            <button type="button" className="primary" disabled={agent.checking} onClick={connect}>
+              {agent.checking ? 'Checking…' : 'Connect agent'} <ArrowRight size={18} />
+            </button>
+          ) : busy ? (
             <button type="button" onClick={cancel} className="primary">
               <LoaderCircle className="spin" />
               Cancel
@@ -90,6 +148,22 @@ export default function Landing({ value, setValue, analyze, busy, help, cancel, 
               {name}
             </button>
           ))}
+        </div>
+        <div className="provider">
+          <label htmlFor="provider">AI provider</label>
+          <select
+            id="provider"
+            value={provider}
+            disabled={busy}
+            onChange={(event) => onProviderChange(event.target.value)}
+          >
+            {!agent.origin && <option value="anthropic">Anthropic API key</option>}
+            <option value="codex">ChatGPT via Codex</option>
+            <option value="claude-code">Claude via Claude Code</option>
+          </select>
+          {agent.ready && provider !== 'anthropic' && (
+            <SubscriptionStatus key={provider} provider={provider} request={agent.request} />
+          )}
         </div>
       </div>
       <button className="help" onClick={help}>

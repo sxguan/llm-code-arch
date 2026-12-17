@@ -1,13 +1,14 @@
+import re
 from anthropic import APIStatusError, APIConnectionError
 from service.graph_builder import directory_diagram
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
-from schema import AnalyzeRequest, AnalyzeResponse, FileRequest, FileResponse
-from service.llm_client import analyze_with_claude
+from schema import AnalyzeRequest, AnalyzeResponse, FileRequest, FileResponse, Subscription
+from service.llm_client import analyze_repository, MissingApiKey
+from service.subscription import SubscriptionError, check_subscription
 from service.graph_builder import generate_architecture_svg, create_error_svg, generate_module_architecture_svg
 from service.github_analyzer import get_project_structure, get_file_content
 from fastapi.middleware.cors import CORSMiddleware
-import re
 
 app = FastAPI(
     title="LLM Code Architecture Analyzer API",
@@ -15,9 +16,15 @@ app = FastAPI(
     version="1.0.0"
 )
 
+LOCAL_ORIGINS = [
+    f"http://{host}:{port}"
+    for host in ("localhost", "127.0.0.1")
+    for port in (3000, 3001, 8080, 8081)
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:3001", "http://localhost:8080", "http://localhost:8081"],  
+    allow_origins=LOCAL_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
     allow_credentials=True,
@@ -26,9 +33,9 @@ app.add_middleware(
 # Function to validate GitHub links
 def is_valid_github_link(link):
     """Validate if the GitHub link format is correct"""
-    if not link:
-        return False
-    return link.startswith("https://github.com/") or link.startswith("http://github.com/")
+    return bool(re.fullmatch(
+        r"https?://github\.com/[a-zA-Z0-9_-]+/(?!\.{1,2}/?$)[a-zA-Z0-9_.-]+/?", link
+    ))
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
@@ -93,8 +100,40 @@ async def root():
     </html>
     """
 
+def require_local_client(http: Request):
+    # CLI sessions belong to the OS user running this backend.
+    loopback = {"127.0.0.1", "::1"}
+    origin = http.headers.get("origin")
+    if (not http.client or http.client.host not in loopback
+            or http.url.hostname not in loopback | {"localhost"}
+            or (origin and origin not in LOCAL_ORIGINS and origin != str(http.base_url).rstrip("/"))):
+        raise HTTPException(403, "Subscription access is only available on localhost.")
+
+
+@app.get("/subscription/{provider}")
+def subscription_status(provider: Subscription, http: Request):
+    require_local_client(http)
+    return login_status(provider)
+
+
+def login_status(provider: Subscription):
+    try:
+        check_subscription(provider)
+    except SubscriptionError as exc:
+        return {"ready": False, "detail": str(exc)}
+    return {"ready": True}
+
+
 @app.post("/analyze", response_model=AnalyzeResponse)
-async def analyze(request: AnalyzeRequest):
+def analyze(request: AnalyzeRequest, http: Request):
+    require_local_client(http)
+    return run_analysis(request)
+
+
+def run_analysis(request: AnalyzeRequest, *, public_only: bool = False):
+    if not is_valid_github_link(request.github_link):
+        raise HTTPException(400, "Enter a GitHub repository URL.")
+    request.github_link = request.github_link.rstrip("/").replace("http://", "https://", 1)
     try:
         print(f"\n======== Start Processing Request ========")
         print(f"Received request for GitHub link: {request.github_link}")
@@ -107,26 +146,13 @@ async def analyze(request: AnalyzeRequest):
         
         repository_error = None
         
-        # For non-initial requests, don't strictly validate GitHub link
-        if not is_initial_request:
-            # No need to strictly validate GitHub link for follow-up conversations
-            print(f"Follow-up conversation, skipping GitHub link validation")
-            pass
-        else:
-            # Validate GitHub link
-            if not is_valid_github_link(request.github_link):
-                print(f"Invalid GitHub link: {request.github_link}")
-                raise HTTPException(status_code=400, detail="Invalid GitHub link")
-            
-            print(f"Valid GitHub link: {request.github_link}")
-
         # Get project structure
         project_structure = ""
         if is_initial_request or request.drill_down_module:
             try:
                 # For initial requests or drill-down requests, get project structure
                 print(f"Getting project structure...")
-                project_structure = get_project_structure(request.github_link)
+                project_structure = get_project_structure(request.github_link, public_only=public_only)
                 print(f"Project structure length: {len(project_structure)}")
                 
                 # Check if there's an error message
@@ -153,12 +179,17 @@ async def analyze(request: AnalyzeRequest):
         notice = None
         if not request.directory_view:
             try:
-                response_text = analyze_with_claude(
-                    request.history, request.github_link, project_structure, request.drill_down_module
+                response_text = analyze_repository(
+                    request.history, request.github_link, project_structure, request.drill_down_module,
+                    provider=request.provider,
                 )
+            except MissingApiKey:
+                notice = "Set ANTHROPIC_API_KEY on the backend or choose a subscription in a new session."
+            except SubscriptionError as exc:
+                notice = str(exc)
             except APIStatusError as exc:
                 notice = {
-                    401: "Claude rejected the API key. Update ANTHROPIC_API_KEY in llm-backend/.env and restart the backend to enable AI analysis and chat.",
+                    401: "Claude rejected the API key. Update ANTHROPIC_API_KEY in the backend environment and restart the backend to enable AI analysis and chat.",
                     404: "The configured Claude model is unavailable. Check your backend model settings.",
                     429: "Claude is rate limited. Try again later.",
                 }.get(exc.status_code, f"Claude returned HTTP {exc.status_code}. Check your API settings.")
@@ -190,12 +221,15 @@ async def analyze(request: AnalyzeRequest):
                 # Generate different diagrams based on request type
                 if request.drill_down_module:
                     print(f"Generating module-specific diagram for: {request.drill_down_module}")
-                    svg_content = generate_module_architecture_svg(request.github_link, project_structure, request.drill_down_module)
+                    svg_content = generate_module_architecture_svg(
+                        request.github_link, project_structure, request.drill_down_module,
+                        provider=request.provider,
+                    )
                 else:
                     print(f"Generating overview architecture diagram...")
                     svg_content = generate_architecture_svg(
                         request.github_link, project_structure, make_clickable=True,
-                        vertical_layout=request.vertical_layout,
+                        vertical_layout=request.vertical_layout, provider=request.provider,
                     )
                 print(f"Architecture diagram generation complete, length: {len(svg_content)}")
 
@@ -203,6 +237,8 @@ async def analyze(request: AnalyzeRequest):
                     print(f"SVG preview: {svg_content[:100]}...")
                 else:
                     print(f"Warning: Generated SVG content is empty")
+            except SubscriptionError as exc:
+                raise HTTPException(503, str(exc)) from exc
             except Exception as e:
                 print(f"Error generating architecture diagram: {str(e)}")
                 print(f"Attempting to generate error architecture diagram...")
@@ -230,7 +266,8 @@ async def analyze(request: AnalyzeRequest):
         raise HTTPException(500, "Analysis failed. Check the backend logs and try again.")
 
 @app.post("/file", response_model=FileResponse)
-async def get_file(request: FileRequest):
+async def get_file(request: FileRequest, http: Request):
+    require_local_client(http)
     try:
         # Validate GitHub link
         if not request.github_link or not (request.github_link.startswith("https://github.com/") or 
